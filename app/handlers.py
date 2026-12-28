@@ -6,7 +6,7 @@ from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
 from sqlalchemy.exc import IntegrityError
 
 from app import database as db
-from app.keyboards import contact_kb, pay_kb
+from app.keyboards import contact_kb, main_menu
 from app.validators import normalize_mobile, normalize_national_code
 
 router = Router()
@@ -22,14 +22,46 @@ class Register(StatesGroup):  # مراحل فرم
 @router.message(CommandStart())
 async def start(message: Message, state: FSMContext):
     await state.clear()
-    if await db.get_user(message.from_user.id):
-        await message.answer("شما قبلاً ثبت‌نام کرده‌اید.", reply_markup=pay_kb)
+    user = await db.get_user(message.from_user.id)
+    await message.answer("✨ سلام! از منوی زیر انتخاب کنید:",
+                         reply_markup=main_menu(registered=user is not None))
+
+
+@router.callback_query(F.data == "register")
+async def register(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()  # حالت لودینگ دکمه را قطع می‌کند
+    if await db.get_user(callback.from_user.id):
+        await callback.message.answer("شما قبلاً ثبت‌نام کرده‌اید.",
+                                      reply_markup=main_menu(registered=True))
         return
     await state.set_state(Register.full_name)
-    await message.answer(
-        "سلام! نام و نام خانوادگی خود را بنویسید:",
-        reply_markup=ReplyKeyboardRemove(),
+    await callback.message.answer("نام و نام خانوادگی خود را بنویسید:",
+                                  reply_markup=ReplyKeyboardRemove())
+
+
+@router.callback_query(F.data == "profile")
+async def profile(callback: CallbackQuery):
+    user = await db.get_user(callback.from_user.id)
+    if not user:
+        await callback.answer("هنوز ثبت‌نام نکرده‌اید.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(
+        f"👤 نام: {user.full_name}\n"
+        f"📱 موبایل: {user.mobile}\n"
+        f"🎫 کد: {user.code or 'بعد از پرداخت صادر می‌شود'}"
     )
+
+
+@router.callback_query(F.data == "help")
+async def help_(callback: CallbackQuery):
+    await callback.answer("اول ثبت‌نام کنید، بعد پرداخت؛ سپس کد شما صادر می‌شود.",
+                          show_alert=True)
+
+
+@router.callback_query(F.data == "support")
+async def support(callback: CallbackQuery):
+    await callback.answer("پشتیبانی به‌زودی فعال می‌شود.", show_alert=True)
 
 
 @router.message(Command("cancel"))
@@ -85,7 +117,7 @@ async def get_national_code(message: Message, state: FSMContext):
         return
     await state.clear()
     await message.answer("✅ مشخصات شما ثبت شد. برای تکمیل، پرداخت کنید:",
-                         reply_markup=pay_kb)
+                         reply_markup=main_menu(registered=True))
 
 
 @router.callback_query(F.data == "pay")
