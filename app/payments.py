@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import database as db
 from app import keyboards as kb
-from app.config import ADMIN_ID, CARDS, PRICE_TOMAN
+from app.config import ADMIN_ID, CARD, PRICE_TOMAN
 
 router = Router()
 router.message.filter(F.chat.type == "private")
@@ -44,40 +44,55 @@ async def can_pay(telegram_id: int) -> str | None:
 
 
 @router.message(F.text == kb.PAY)
-async def choose_card(message: Message, state: FSMContext):
+async def show_card(message: Message, state: FSMContext):
     await state.clear()
     if reason := await can_pay(message.from_user.id):
         await message.answer(reason)
         return
-    rows = [[InlineKeyboardButton(text=f"💳 {card['bank']}", callback_data=f"card:{i}",
-                                  style="primary")]
-            for i, card in enumerate(CARDS)]
-    await message.answer("یکی از کارت‌ها را انتخاب کنید:", reply_markup=inline(*rows))
+    card = CARD
+    rial = PRICE_TOMAN * 10
+    await state.set_state(Pay.receipt)
+    await state.update_data(card_number=card["number"])
+    line = "ـــــــــــــــــــــــــــــــ"
+    await message.answer(
+        f"مبلغ <b>{PRICE_TOMAN:,} تومان</b> ({rial:,} ریال) را به کارت زیر "
+        "واریز کنید و سپس عکس رسید را بفرستید 👇\n\n"
+        f"{line}\n"
+        f"<code>{card['number']}</code>\n"
+        f"{card['owner']} - {card['bank']}\n"
+        f"{line}\n\n"
+        "❗️ مسئولیت واریز اشتباه بر عهده کاربر است.\n"
+        "❗️ کد شما پس از بررسی و تأیید رسید صادر می‌شود.",
+        parse_mode="HTML",
+        reply_markup=inline(
+            [  # دو دکمه کنار هم
+                InlineKeyboardButton(text="کپی شماره کارت",
+                                     copy_text=CopyTextButton(text=card["number"])),
+                InlineKeyboardButton(text="کپی مبلغ",
+                                     copy_text=CopyTextButton(text=str(rial))),
+            ],
+            [InlineKeyboardButton(text="ارسال رسید پرداخت", callback_data="send_receipt")],
+            [InlineKeyboardButton(text="↪️ بازگشت", callback_data="back", style="primary")],
+        ),
+    )
 
 
-@router.callback_query(F.data.startswith("card:"))
-async def show_card(callback: CallbackQuery, state: FSMContext):
+@router.callback_query(F.data == "send_receipt")
+async def ask_receipt(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     if reason := await can_pay(callback.from_user.id):
         await callback.message.answer(reason)
         return
-    card = CARDS[int(callback.data.split(":")[1])]
-    rial = PRICE_TOMAN * 10
     await state.set_state(Pay.receipt)
-    await state.update_data(card_number=card["number"])
-    await callback.message.answer(
-        f"🏦 {card['bank']} به نام {card['owner']}\n"
-        f"💳 <code>{card['number']}</code>\n"
-        f"💰 مبلغ: {PRICE_TOMAN:,} تومان ({rial:,} ریال)\n\n"
-        "بعد از واریز، عکس رسید را همین‌جا بفرستید.",
-        parse_mode="HTML",
-        reply_markup=inline(
-            [InlineKeyboardButton(text="📋 کپی شماره کارت",
-                                  copy_text=CopyTextButton(text=card["number"]))],
-            [InlineKeyboardButton(text="📋 کپی مبلغ (ریال)",
-                                  copy_text=CopyTextButton(text=str(rial)))],
-        ),
-    )
+    await state.update_data(card_number=CARD["number"])
+    await callback.message.answer("📸 عکس رسید واریز را همین‌جا بفرستید.")
+
+
+@router.callback_query(F.data == "back")
+async def back(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer()
+    await callback.message.delete()  # منوی پایین صفحه سر جایش است
 
 
 async def send_to_admin(bot: Bot, payment) -> None:

@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from app.config import DATABASE_URL
+from app.config import DATABASE_URL, PRICE_TOMAN
 
 engine = create_async_engine(DATABASE_URL)
 Session = async_sessionmaker(engine, expire_on_commit=False)
@@ -25,6 +25,10 @@ class User(Base):  # معادل یک Model در لاراول
     mobile: Mapped[str] = mapped_column(String(11))
     national_code: Mapped[str] = mapped_column(String(10), unique=True)
     code: Mapped[int | None] = mapped_column(unique=True)  # بعد از پرداخت پر می‌شود
+
+    @property
+    def amount(self) -> int:  # مبلغ یکتای این کاربر (تومان)
+        return PRICE_TOMAN + self.id
 
 
 class Payment(Base):
