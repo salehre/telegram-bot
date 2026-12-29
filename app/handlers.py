@@ -2,10 +2,12 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
+from aiogram.types import Message, ReplyKeyboardRemove
 from sqlalchemy.exc import IntegrityError
 
 from app import database as db
+from app import keyboards as kb
+from app import texts
 from app.keyboards import contact_kb, main_menu
 from app.validators import normalize_mobile, normalize_national_code
 
@@ -23,52 +25,45 @@ class Register(StatesGroup):  # مراحل فرم
 async def start(message: Message, state: FSMContext):
     await state.clear()
     user = await db.get_user(message.from_user.id)
-    await message.answer("✨ سلام! از منوی زیر انتخاب کنید:",
+    await message.answer(texts.WELCOME.format(name=message.from_user.first_name),
                          reply_markup=main_menu(registered=user is not None))
-
-
-@router.callback_query(F.data == "register")
-async def register(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()  # حالت لودینگ دکمه را قطع می‌کند
-    if await db.get_user(callback.from_user.id):
-        await callback.message.answer("شما قبلاً ثبت‌نام کرده‌اید.",
-                                      reply_markup=main_menu(registered=True))
-        return
-    await state.set_state(Register.full_name)
-    await callback.message.answer("نام و نام خانوادگی خود را بنویسید:",
-                                  reply_markup=ReplyKeyboardRemove())
-
-
-@router.callback_query(F.data == "profile")
-async def profile(callback: CallbackQuery):
-    user = await db.get_user(callback.from_user.id)
-    if not user:
-        await callback.answer("هنوز ثبت‌نام نکرده‌اید.", show_alert=True)
-        return
-    await callback.answer()
-    await callback.message.answer(
-        f"👤 نام: {user.full_name}\n"
-        f"📱 موبایل: {user.mobile}\n"
-        f"🎫 کد: {user.code or 'بعد از پرداخت صادر می‌شود'}"
-    )
-
-
-@router.callback_query(F.data == "help")
-async def help_(callback: CallbackQuery):
-    await callback.answer("اول ثبت‌نام کنید، بعد پرداخت؛ سپس کد شما صادر می‌شود.",
-                          show_alert=True)
-
-
-@router.callback_query(F.data == "support")
-async def support(callback: CallbackQuery):
-    await callback.answer("پشتیبانی به‌زودی فعال می‌شود.", show_alert=True)
 
 
 @router.message(Command("cancel"))
 async def cancel(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("لغو شد. برای شروع دوباره /start را بزنید.",
+    user = await db.get_user(message.from_user.id)
+    await message.answer("لغو شد.", reply_markup=main_menu(registered=user is not None))
+
+
+# دکمه‌های منو باید قبل از مراحل فرم باشند،
+# وگرنه وسط ثبت‌نام، متن دکمه به عنوان نام خوانده می‌شود
+@router.message(F.text == kb.REGISTER)
+async def register(message: Message, state: FSMContext):
+    await state.clear()
+    if await db.get_user(message.from_user.id):
+        await message.answer("شما قبلاً ثبت‌نام کرده‌اید.",
+                             reply_markup=main_menu(registered=True))
+        return
+    await state.set_state(Register.full_name)
+    await message.answer("نام و نام خانوادگی خود را بنویسید:",
                          reply_markup=ReplyKeyboardRemove())
+
+
+@router.message(F.text == kb.CODES)
+async def codes(message: Message, state: FSMContext):
+    await state.clear()
+    user = await db.get_user(message.from_user.id)
+    if user and user.code:
+        await message.answer(f"🎫 کد شما: {user.code}")
+    else:
+        await message.answer("هنوز کدی برای شما صادر نشده است.")
+
+
+@router.message(F.text == kb.HELP)
+async def help_(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(texts.HELP)
 
 
 @router.message(Register.full_name, F.text)
@@ -118,9 +113,3 @@ async def get_national_code(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ مشخصات شما ثبت شد. برای تکمیل، پرداخت کنید:",
                          reply_markup=main_menu(registered=True))
-
-
-@router.callback_query(F.data == "pay")
-async def pay(callback: CallbackQuery):
-    # بعداً درگاه تستی اینجا وصل می‌شود
-    await callback.answer("درگاه پرداخت هنوز وصل نشده است.", show_alert=True)

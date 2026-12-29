@@ -1,35 +1,32 @@
-from aiogram.types import (
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    KeyboardButton,
-    ReplyKeyboardMarkup,
-)
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+
+# متن دکمه‌ها یک‌جا تعریف شده تا در handlers هم همین‌ها استفاده شوند
+REGISTER = "📝 ثبت‌نام"
+PAY = "💳 واریز"
+TRACK = "🔎 پیگیری واریز"
+CODES = "🎫 کدهای من"
+RECEIPTS = "🧾 رسیدهای من"
+HELP = "📚 راهنما"
 
 
-def button(text: str, data: str, style: str) -> InlineKeyboardButton:
-    # style: "primary" آبی، "success" سبز، "danger" قرمز
-    return InlineKeyboardButton(text=text, callback_data=data, style=style)
+def button(text: str, **options) -> KeyboardButton:
+    return KeyboardButton(text=text, style="primary", **options)
 
 
-def main_menu(registered: bool) -> InlineKeyboardMarkup:
-    if registered:
-        first = button("💳 پرداخت", "pay", "success")
-    else:
-        first = button("📝 ثبت‌نام", "register", "success")
-    return InlineKeyboardMarkup(
-        inline_keyboard=[  # هر لیست داخلی یک ردیف است
-            [first],
-            [button("👤 مشخصات من", "profile", "primary")],
-            [
-                button("📚 راهنما", "help", "primary"),
-                button("🎧 پشتیبانی", "support", "danger"),
-            ],
-        ]
+def main_menu(registered: bool) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [button(PAY if registered else REGISTER)],
+            [button(TRACK), button(CODES), button(RECEIPTS)],
+            [button(HELP)],
+        ],
+        resize_keyboard=True,  # دکمه‌ها کوچک و جمع‌وجور
+        is_persistent=True,
     )
 
 
 contact_kb = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text="📱 ارسال شماره من", request_contact=True, style="primary")]],
+    keyboard=[[button("📱 ارسال شماره من", request_contact=True)]],
     resize_keyboard=True,
     one_time_keyboard=True,
 )
