@@ -29,6 +29,10 @@ OFF_HOURS = ("🕘 رسیدها فقط از ساعت ۹ تا ۱۸ بررسی م�
              "در این بازه، در اسرع وقت به فیش شما رسیدگی می‌شود.")
 
 
+WAIT_NOTE = ("با توجه به حجم بالای ورود، پردازش هر واریز ممکن است طول بکشد. "
+             "پس از اعلام ثبت رسید، نیازی به ارسال دوباره نیست. لطفاً صبر کنید.")
+
+
 class Pay(StatesGroup):
     receipt = State()
 
@@ -45,7 +49,7 @@ async def can_pay(telegram_id: int) -> str | None:
     if user.code:
         return f"پرداخت شما تأیید شده است. کد شما: {user.code}"
     if await db.get_payments(telegram_id, "pending"):
-        return "رسید شما در انتظار بررسی است."
+        return f"⏳ رسید شما ثبت شده و در انتظار بررسی است.\n\n{WAIT_NOTE}"
     return None
 
 
@@ -151,7 +155,7 @@ async def get_receipt(message: Message, state: FSMContext, bot: Bot):
         return
     await state.clear()
     await message.answer("✅ <b>رسید شما دریافت شد.</b>\n\n"
-        "⏳ لطفاً منتظر بمانید؛ در سریع‌ترین زمان ممکن رسیدگی می‌شود.",
+        f"⏳ در سریع‌ترین زمان ممکن رسیدگی می‌شود.\n\n{WAIT_NOTE}",
         parse_mode="HTML",
     )
     try:
@@ -175,6 +179,8 @@ async def my_payments(message: Message, state: FSMContext):
         await message.answer("هنوز واریزی ثبت نشده است.")
         return
     lines = [f"رسید #{p.id} | {p.amount:,} تومان | {STATUS[p.status]}" for p in payments[-10:]]
+    if any(p.status == "pending" for p in payments):
+        lines.append(f"\n{WAIT_NOTE}")
     await message.answer("\n".join(lines))
 
 
