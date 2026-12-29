@@ -1,7 +1,7 @@
 import logging
+from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot, F, Router
-from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -15,12 +15,18 @@ from sqlalchemy.exc import IntegrityError
 
 from app import database as db
 from app import keyboards as kb
-from app.config import ADMIN_ID, CARD, PRICE_TOMAN
+from app.config import ADMIN_ID, CARD
 
 router = Router()
 router.message.filter(F.chat.type == "private")
 
 STATUS = {"pending": "⏳ در انتظار بررسی", "approved": "✅ تأیید شده", "rejected": "❌ رد شده"}
+
+
+TEHRAN = timezone(timedelta(hours=3, minutes=30))  # ایران ساعت تابستانی ندارد
+WORK_START, WORK_END = 9, 18
+OFF_HOURS = ("🕘 رسیدها فقط از ساعت ۹ تا ۱۸ بررسی می‌شوند.\n"
+             "در این بازه، در اسرع وقت به فیش شما رسیدگی می‌شود.")
 
 
 class Pay(StatesGroup):
@@ -50,17 +56,19 @@ async def show_card(message: Message, state: FSMContext):
         await message.answer(reason)
         return
     card = CARD
-    rial = PRICE_TOMAN * 10
+    user = await db.get_user(message.from_user.id)
+    rial = user.amount * 10
     await state.set_state(Pay.receipt)
     await state.update_data(card_number=card["number"])
     line = "ـــــــــــــــــــــــــــــــ"
     await message.answer(
-        f"مبلغ <b>{PRICE_TOMAN:,} تومان</b> ({rial:,} ریال) را به کارت زیر "
-        "واریز کنید و سپس عکس رسید را بفرستید 👇\n\n"
+        f"مبلغ <b>{user.amount:,} تومان</b> ({rial:,} ریال) را به کارت زیر "
+        "واریز کنید و سپس رسید را بفرستید (عکس یا متن پیام رسید) 👇\n\n"
         f"{line}\n"
         f"<code>{card['number']}</code>\n"
         f"{card['owner']} - {card['bank']}\n"
         f"{line}\n\n"
+        "❗️ <b>مبلغ را دقیقاً همین عدد (تا رقم آخر) واریز کنید و رند نکنید.</b>\n"
         "❗️ مسئولیت واریز اشتباه بر عهده کاربر است.\n"
         "❗️ کد شما پس از بررسی و تأیید رسید صادر می‌شود.",
         parse_mode="HTML",
@@ -85,7 +93,7 @@ async def ask_receipt(callback: CallbackQuery, state: FSMContext):
         return
     await state.set_state(Pay.receipt)
     await state.update_data(card_number=CARD["number"])
-    await callback.message.answer("📸 عکس رسید واریز را همین‌جا بفرستید.")
+    await callback.message.answer("🧾 عکس رسید یا متن پیامک واریز را همین‌جا بفرستید.")
 
 
 @router.callback_query(F.data == "back")
@@ -95,52 +103,73 @@ async def back(callback: CallbackQuery, state: FSMContext):
     await callback.message.delete()  # منوی پایین صفحه سر جایش است
 
 
+TEXT_PREFIX = "text:"  # رسید متنی با این پیشوند ذخیره می‌شود
+
+
 async def send_to_admin(bot: Bot, payment) -> None:
     user = await db.get_user(payment.telegram_id)
-    await bot.send_photo(
-        ADMIN_ID,
-        payment.receipt_file_id,
-        caption=(f"رسید #{payment.id}\n👤 {user.full_name}\n📱 {user.mobile}\n"
-                 f"💰 {payment.amount:,} تومان\n💳 کارت مقصد: {payment.card_number}"),
-        reply_markup=inline([
+    info = (f"رسید #{payment.id} | {STATUS[payment.status]}\n👤 {user.full_name}\n"
+            f"📱 {user.mobile}\n💰 {payment.amount:,} تومان")
+    markup = None
+    if payment.status == "pending":
+        markup = inline([
             InlineKeyboardButton(text="✅ تأیید", callback_data=f"ok:{payment.id}", style="success"),
             InlineKeyboardButton(text="❌ رد", callback_data=f"no:{payment.id}", style="danger"),
-        ]),
-    )
-
-
-@router.message(Pay.receipt, F.photo)
-async def get_receipt(message: Message, state: FSMContext, bot: Bot):
-    data = await state.get_data()
-    try:
-        payment = await db.create_payment(
-            telegram_id=message.from_user.id,
-            amount=PRICE_TOMAN,
-            card_number=data["card_number"],
-            receipt_file_id=message.photo[-1].file_id,  # بزرگ‌ترین سایز عکس
-        )
-    except IntegrityError:
-        await message.answer("رسید قبلی شما در انتظار بررسی است.")
-        return
-    await state.clear()
-    await message.answer("✅ رسید دریافت شد. بعد از بررسی به شما خبر می‌دهیم.")
-    try:
-        await send_to_admin(bot, payment)
-    except Exception:  # رسید ذخیره شده و با /pending دوباره دیده می‌شود
-        logging.exception("could not notify admin")
+        ])
+    receipt = payment.receipt_file_id
+    if receipt.startswith(TEXT_PREFIX):
+        await bot.send_message(ADMIN_ID, f"{info}\n\n📝 متن رسید:\n{receipt[len(TEXT_PREFIX):]}",
+                               reply_markup=markup)
+    else:
+        await bot.send_photo(ADMIN_ID, receipt, caption=info, reply_markup=markup)
 
 
 MENU = {kb.REGISTER, kb.PAY, kb.TRACK, kb.CODES, kb.RECEIPTS, kb.HELP}
 
 
-@router.message(Pay.receipt, ~F.text.in_(MENU), ~F.text.startswith("/"))
-async def not_a_photo(message: Message):
-    await message.answer("لطفاً رسید را به صورت عکس بفرستید (نه فایل).")
+@router.message(Pay.receipt, F.photo)
+@router.message(Pay.receipt, F.text, ~F.text.in_(MENU), ~F.text.startswith("/"))
+async def get_receipt(message: Message, state: FSMContext, bot: Bot):
+    if message.photo:
+        receipt = message.photo[-1].file_id  # بزرگ‌ترین سایز عکس
+    else:
+        if not 10 <= len(message.text) <= 800 or not any(c.isdigit() for c in message.text):
+            await message.answer("متن کامل پیامک رسید را بفرستید (شامل مبلغ و شماره پیگیری).")
+            return
+        receipt = TEXT_PREFIX + message.text
+    data = await state.get_data()
+    user = await db.get_user(message.from_user.id)
+    try:
+        payment = await db.create_payment(
+            telegram_id=message.from_user.id,
+            amount=user.amount,
+            card_number=data["card_number"],
+            receipt_file_id=receipt,
+        )
+    except IntegrityError:
+        await message.answer("رسید قبلی شما در انتظار بررسی است.")
+        return
+    await state.clear()
+    await message.answer("✅ <b>رسید شما دریافت شد.</b>\n\n"
+        "⏳ لطفاً منتظر بمانید؛ در سریع‌ترین زمان ممکن رسیدگی می‌شود.",
+        parse_mode="HTML",
+    )
+    try:
+        await send_to_admin(bot, payment)
+    except Exception:  # رسید ذخیره شده و از «رسیدها» در پنل ادمین دیده می‌شود
+        logging.exception("could not notify admin")
+
+
+@router.message(Pay.receipt, ~F.text)
+async def wrong_type(message: Message):
+    await message.answer("رسید را به صورت عکس یا متن بفرستید (نه فایل).")
 
 
 @router.message(F.text.in_({kb.TRACK, kb.RECEIPTS}))
 async def my_payments(message: Message, state: FSMContext):
     await state.clear()
+    if message.text == kb.TRACK and not WORK_START <= datetime.now(TEHRAN).hour < WORK_END:
+        await message.answer(OFF_HOURS)
     payments = await db.get_payments(message.from_user.id)
     if not payments:
         await message.answer("هنوز واریزی ثبت نشده است.")
@@ -150,15 +179,6 @@ async def my_payments(message: Message, state: FSMContext):
 
 
 # ---------- ادمین ----------
-
-@router.message(Command("pending"), F.from_user.id == ADMIN_ID)
-async def pending(message: Message, bot: Bot):
-    payments = await db.get_payments(status="pending")
-    if not payments:
-        await message.answer("رسیدی در انتظار نیست.")
-    for payment in payments[:10]:
-        await send_to_admin(bot, payment)
-
 
 @router.callback_query(F.data.regexp(r"^(ok|no):\d+$"), F.from_user.id == ADMIN_ID)
 async def review(callback: CallbackQuery, bot: Bot):
@@ -170,9 +190,11 @@ async def review(callback: CallbackQuery, bot: Bot):
         return
     telegram_id, code = result
     await callback.answer("ثبت شد.")
-    await callback.message.edit_caption(
-        caption=f"{callback.message.caption}\n\n{STATUS['approved' if approve else 'rejected']}"
-    )
+    result_line = f"\n\n{STATUS['approved' if approve else 'rejected']}"
+    if callback.message.photo:
+        await callback.message.edit_caption(caption=callback.message.caption + result_line)
+    else:
+        await callback.message.edit_text(callback.message.text + result_line)
     text = (f"✅ پرداخت شما تأیید شد.\n🎫 کد شما: {code}" if approve
             else "❌ رسید شما تأیید نشد. می‌توانید دوباره از «واریز» رسید بفرستید.")
     try:

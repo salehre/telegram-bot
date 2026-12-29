@@ -1,14 +1,24 @@
 from io import BytesIO
 
-from aiogram import F, Router
-from aiogram.filters import Command
-from aiogram.types import BufferedInputFile, Message
+from aiogram import Bot, F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from sqlalchemy import select
 
+from app import database as db
+from app import keyboards as kb
 from app.config import ADMIN_ID
 from app.database import Session, User
+from app.payments import send_to_admin
 
 router = Router()
 # فقط ادمین و فقط در چت خصوصی
@@ -21,16 +31,16 @@ def build_excel(users) -> bytes:
     sheet.title = "کاربران"
     sheet.sheet_view.rightToLeft = True
 
-    sheet.append(["ردیف", "نام", "موبایل", "کد ملی", "کد اختصاصی", "آیدی تلگرام"])
+    sheet.append(["ردیف", "نام", "موبایل", "کد ملی", "کد اختصاصی", "آیدی تلگرام", "مبلغ (تومان)"])
     for index, user in enumerate(users, start=1):
         sheet.append([index, user.full_name, user.mobile, user.national_code,
-                      user.code, user.telegram_id])
+                      user.code, user.telegram_id, user.amount])
         # نام را همیشه متن در نظر بگیر تا چیزی مثل =1+1 فرمول اجرا نشود
         sheet.cell(row=sheet.max_row, column=2).data_type = "s"
 
     for cell in sheet[1]:
         cell.font = Font(bold=True)
-    for column, width in zip("ABCDEF", (8, 30, 16, 16, 16, 18)):
+    for column, width in zip("ABCDEFG", (8, 30, 16, 16, 16, 18, 16)):
         sheet.column_dimensions[column].width = width
 
     buffer = BytesIO()  # فایل در حافظه ساخته می‌شود، نه روی دیسک
@@ -38,6 +48,50 @@ def build_excel(users) -> bytes:
     return buffer.getvalue()
 
 
+@router.message(CommandStart())
+async def admin_start(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("🛠 پنل ادمین", reply_markup=kb.admin_menu)
+
+
+@router.message(F.text == kb.USER_MENU)
+async def user_menu(message: Message, state: FSMContext):
+    await state.clear()
+    registered = await db.get_user(message.from_user.id) is not None
+    await message.answer("منوی کاربر (برای برگشت /start بزنید)",
+                         reply_markup=kb.main_menu(registered))
+
+
+@router.message(F.text == kb.ADMIN_RECEIPTS)
+async def receipts(message: Message, state: FSMContext):
+    await state.clear()
+    payments = list(await db.get_payments())
+    if not payments:
+        await message.answer("هنوز رسیدی ارسال نشده است.")
+        return
+    # اول در انتظارها (قدیمی‌ترین بالا)، بعد بقیه از جدید به قدیم
+    payments.sort(key=lambda p: (p.status != "pending", p.id if p.status == "pending" else -p.id))
+    icons = {"pending": "⏳", "approved": "✅", "rejected": "❌"}
+    rows = []
+    for p in payments[:30]:
+        user = await db.get_user(p.telegram_id)
+        rows.append([InlineKeyboardButton(
+            text=f"{icons[p.status]} {user.full_name} - {p.amount:,}",
+            callback_data=f"view:{p.id}")])
+    await message.answer("برای دیدن رسید، روی نام بزنید:",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.callback_query(F.data.startswith("view:"), F.from_user.id == ADMIN_ID)
+async def view_receipt(callback: CallbackQuery, bot: Bot):
+    await callback.answer()
+    payment_id = int(callback.data.split(":")[1])
+    for payment in await db.get_payments():
+        if payment.id == payment_id:
+            await send_to_admin(bot, payment)
+
+
+@router.message(F.text == kb.EXPORT)
 @router.message(Command("export"))
 async def export(message: Message):
     async with Session() as session:

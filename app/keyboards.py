@@ -30,3 +30,14 @@ contact_kb = ReplyKeyboardMarkup(
     resize_keyboard=True,
     one_time_keyboard=True,
 )
+
+
+ADMIN_RECEIPTS = "📥 رسیدها"
+EXPORT = "📊 خروجی اکسل"
+USER_MENU = "👤 منوی کاربر"
+
+admin_menu = ReplyKeyboardMarkup(
+    keyboard=[[button(ADMIN_RECEIPTS)], [button(EXPORT), button(USER_MENU)]],
+    resize_keyboard=True,
+    is_persistent=True,
+)
