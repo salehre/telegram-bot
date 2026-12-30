@@ -5,8 +5,11 @@ REGISTER = "📝 ثبت‌نام"
 PAY = "💳 واریز"
 TRACK = "🔎 پیگیری واریز"
 CODES = "🎫 کدهای من"
-RECEIPTS = "🧾 رسیدهای من"
+SUPPORT = "🎧 پشتیبانی"
 HELP = "📚 راهنما"
+
+
+USER_BUTTONS = {REGISTER, PAY, TRACK, CODES, SUPPORT, HELP}
 
 
 def button(text: str, **options) -> KeyboardButton:
@@ -17,7 +20,7 @@ def main_menu(registered: bool) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [button(PAY if registered else REGISTER)],
-            [button(TRACK), button(CODES), button(RECEIPTS)],
+            [button(TRACK), button(CODES), button(SUPPORT)],
             [button(HELP)],
         ],
         resize_keyboard=True,  # دکمه‌ها کوچک و جمع‌وجور
@@ -35,9 +38,10 @@ contact_kb = ReplyKeyboardMarkup(
 ADMIN_RECEIPTS = "📥 رسیدها"
 EXPORT = "📊 خروجی اکسل"
 USER_MENU = "👤 منوی کاربر"
+ADMIN_SUPPORT = "📨 پیام‌های پشتیبانی"
 
 admin_menu = ReplyKeyboardMarkup(
-    keyboard=[[button(ADMIN_RECEIPTS)], [button(EXPORT), button(USER_MENU)]],
+    keyboard=[[button(ADMIN_RECEIPTS), button(ADMIN_SUPPORT)], [button(EXPORT), button(USER_MENU)]],
     resize_keyboard=True,
     is_persistent=True,
 )

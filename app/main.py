@@ -10,6 +10,7 @@ from app.config import BOT_TOKEN, PROXY_URL
 from app.database import init_db
 from app.handlers import router
 from app.payments import router as payments_router
+from app.support import router as support_router
 from app.texts import DESCRIPTION
 
 
@@ -21,6 +22,7 @@ async def main():
     bot = Bot(token=BOT_TOKEN, session=session)
     dp = Dispatcher()
     dp.include_router(admin_router)  # باید قبل از router اصلی باشد
+    dp.include_router(support_router)
     dp.include_router(payments_router)
     dp.include_router(router)
 

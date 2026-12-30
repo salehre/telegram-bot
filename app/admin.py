@@ -54,6 +54,12 @@ async def admin_start(message: Message, state: FSMContext):
     await message.answer("🛠 پنل ادمین", reply_markup=kb.admin_menu)
 
 
+@router.message(Command("cancel"))
+async def admin_cancel(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("لغو شد.", reply_markup=kb.admin_menu)
+
+
 @router.message(F.text == kb.USER_MENU)
 async def user_menu(message: Message, state: FSMContext):
     await state.clear()

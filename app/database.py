@@ -46,6 +46,24 @@ class Payment(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
+class RejectReason(Base):
+    __tablename__ = "reject_reasons"
+
+    payment_id: Mapped[int] = mapped_column(primary_key=True)
+    reason: Mapped[str] = mapped_column(String(500))
+
+
+class SupportMessage(Base):
+    __tablename__ = "support_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger)
+    text: Mapped[str | None] = mapped_column(String(4096))  # متن یا کپشن عکس
+    photo_file_id: Mapped[str | None] = mapped_column(String(200))
+    answered: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -80,7 +98,7 @@ async def get_payments(telegram_id: int | None = None, status: str | None = None
         return (await session.scalars(query)).all()
 
 
-async def review_payment(payment_id: int, approve: bool):
+async def review_payment(payment_id: int, approve: bool, reason: str | None = None):
     """رسید را تأیید یا رد می‌کند. اگر قبلاً بررسی شده باشد None برمی‌گرداند."""
     for _ in range(5):  # اگر کد تصادفی تکراری بود دوباره تلاش کن
         async with Session() as session:
@@ -92,6 +110,8 @@ async def review_payment(payment_id: int, approve: bool):
             )
             if telegram_id is None:
                 return None
+            if reason:
+                session.add(RejectReason(payment_id=payment_id, reason=reason))
             user = await session.scalar(select(User).where(User.telegram_id == telegram_id))
             if approve and user.code is None:
                 user.code = secrets.randbelow(900_000) + 100_000  # عدد ۶ رقمی
@@ -101,3 +121,32 @@ async def review_payment(payment_id: int, approve: bool):
                 continue
             return telegram_id, user.code
     raise RuntimeError("could not generate a unique code")
+
+
+async def get_reasons() -> dict[int, str]:
+    async with Session() as session:
+        rows = await session.scalars(select(RejectReason))
+        return {row.payment_id: row.reason for row in rows}
+
+
+async def add_support_message(**data) -> None:
+    async with Session() as session:
+        session.add(SupportMessage(**data))
+        await session.commit()
+
+
+async def get_support_messages(limit: int = 20):
+    """اول پاسخ‌داده‌نشده‌ها و بعد جدیدترین‌ها انتخاب می‌شوند."""
+    query = (select(SupportMessage)
+             .order_by(SupportMessage.answered, SupportMessage.id.desc())
+             .limit(limit))
+    async with Session() as session:
+        return (await session.scalars(query)).all()
+
+
+async def mark_answered(telegram_id: int) -> None:
+    async with Session() as session:
+        await session.execute(update(SupportMessage)
+                              .where(SupportMessage.telegram_id == telegram_id)
+                              .values(answered=True))
+        await session.commit()

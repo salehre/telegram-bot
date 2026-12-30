@@ -37,6 +37,10 @@ class Pay(StatesGroup):
     receipt = State()
 
 
+class Review(StatesGroup):
+    reason = State()  # ادمین در حال نوشتن دلیل رد
+
+
 def inline(*rows) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=list(rows))
 
@@ -128,11 +132,8 @@ async def send_to_admin(bot: Bot, payment) -> None:
         await bot.send_photo(ADMIN_ID, receipt, caption=info, reply_markup=markup)
 
 
-MENU = {kb.REGISTER, kb.PAY, kb.TRACK, kb.CODES, kb.RECEIPTS, kb.HELP}
-
-
 @router.message(Pay.receipt, F.photo)
-@router.message(Pay.receipt, F.text, ~F.text.in_(MENU), ~F.text.startswith("/"))
+@router.message(Pay.receipt, F.text, ~F.text.in_(kb.USER_BUTTONS), ~F.text.startswith("/"))
 async def get_receipt(message: Message, state: FSMContext, bot: Bot):
     if message.photo:
         receipt = message.photo[-1].file_id  # بزرگ‌ترین سایز عکس
@@ -169,16 +170,21 @@ async def wrong_type(message: Message):
     await message.answer("رسید را به صورت عکس یا متن بفرستید (نه فایل).")
 
 
-@router.message(F.text.in_({kb.TRACK, kb.RECEIPTS}))
+@router.message(F.text == kb.TRACK)
 async def my_payments(message: Message, state: FSMContext):
     await state.clear()
-    if message.text == kb.TRACK and not WORK_START <= datetime.now(TEHRAN).hour < WORK_END:
+    if not WORK_START <= datetime.now(TEHRAN).hour < WORK_END:
         await message.answer(OFF_HOURS)
     payments = await db.get_payments(message.from_user.id)
     if not payments:
         await message.answer("هنوز واریزی ثبت نشده است.")
         return
-    lines = [f"رسید #{p.id} | {p.amount:,} تومان | {STATUS[p.status]}" for p in payments[-10:]]
+    reasons = await db.get_reasons()
+    lines = []
+    for p in payments[-10:]:
+        lines.append(f"رسید #{p.id} | {p.amount:,} تومان | {STATUS[p.status]}")
+        if p.id in reasons:
+            lines.append(f"📝 دلیل رد: {reasons[p.id]}")
     if any(p.status == "pending" for p in payments):
         lines.append(f"\n{WAIT_NOTE}")
     await message.answer("\n".join(lines))
@@ -186,24 +192,63 @@ async def my_payments(message: Message, state: FSMContext):
 
 # ---------- ادمین ----------
 
-@router.callback_query(F.data.regexp(r"^(ok|no):\d+$"), F.from_user.id == ADMIN_ID)
-async def review(callback: CallbackQuery, bot: Bot):
-    action, payment_id = callback.data.split(":")
-    approve = action == "ok"
-    result = await db.review_payment(int(payment_id), approve)
+async def finish_review(bot: Bot, payment_id: int, approve: bool, reason: str | None = None):
+    result = await db.review_payment(payment_id, approve, reason)
     if result is None:
-        await callback.answer("این رسید قبلاً بررسی شده است.", show_alert=True)
-        return
+        return False
     telegram_id, code = result
-    await callback.answer("ثبت شد.")
-    result_line = f"\n\n{STATUS['approved' if approve else 'rejected']}"
-    if callback.message.photo:
-        await callback.message.edit_caption(caption=callback.message.caption + result_line)
+    if approve:
+        text = f"✅ پرداخت شما تأیید شد.\n🎫 کد شما: {code}"
     else:
-        await callback.message.edit_text(callback.message.text + result_line)
-    text = (f"✅ پرداخت شما تأیید شد.\n🎫 کد شما: {code}" if approve
-            else "❌ رسید شما تأیید نشد. می‌توانید دوباره از «واریز» رسید بفرستید.")
+        text = "❌ رسید شما تأیید نشد."
+        if reason:
+            text += f"\n📝 دلیل: {reason}"
+        text += "\nمی‌توانید دوباره از «واریز» رسید بفرستید."
     try:
         await bot.send_message(telegram_id, text)
     except Exception:
         logging.exception("could not notify user")
+    return True
+
+
+@router.callback_query(F.data.regexp(r"^ok:\d+$"), F.from_user.id == ADMIN_ID)
+async def approve_payment(callback: CallbackQuery, bot: Bot):
+    if not await finish_review(bot, int(callback.data.split(":")[1]), approve=True):
+        await callback.answer("این رسید قبلاً بررسی شده است.", show_alert=True)
+        return
+    await callback.answer("تأیید شد.")
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.reply(STATUS["approved"])
+
+
+@router.callback_query(F.data.regexp(r"^no:\d+$"), F.from_user.id == ADMIN_ID)
+async def ask_reason(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    payment_id = int(callback.data.split(":")[1])
+    await state.set_state(Review.reason)
+    await state.update_data(payment_id=payment_id)
+    await callback.message.answer(
+        f"دلیل رد رسید #{payment_id} را بنویسید (برای لغو /cancel):",
+        reply_markup=inline([InlineKeyboardButton(text="رد بدون توضیح", style="danger",
+                                                  callback_data=f"noreason:{payment_id}")]),
+    )
+
+
+@router.message(Review.reason, F.from_user.id == ADMIN_ID, F.text,
+                ~F.text.in_(kb.USER_BUTTONS), ~F.text.startswith("/"))
+async def reject_with_reason(message: Message, state: FSMContext, bot: Bot):
+    if len(message.text) > 500:
+        await message.answer("دلیل را کوتاه‌تر بنویسید (حداکثر ۵۰۰ حرف).")
+        return
+    payment_id = (await state.get_data())["payment_id"]
+    await state.clear()
+    done = await finish_review(bot, payment_id, approve=False, reason=message.text)
+    await message.answer(f"رسید #{payment_id} رد شد." if done else "این رسید قبلاً بررسی شده است.")
+
+
+@router.callback_query(F.data.startswith("noreason:"), F.from_user.id == ADMIN_ID)
+async def reject_without_reason(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    await state.clear()
+    done = await finish_review(bot, int(callback.data.split(":")[1]), approve=False)
+    await callback.answer()
+    await callback.message.edit_text("رسید رد شد." if done else "این رسید قبلاً بررسی شده است.")
