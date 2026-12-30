@@ -26,11 +26,15 @@ async def open_support(message: Message, state: FSMContext):
 @router.message(Support.message, F.text, ~F.text.in_(kb.USER_BUTTONS), ~F.text.startswith("/"))
 async def save_message(message: Message):
     # فقط ذخیره می‌شود و برای ادمین فرستاده نمی‌شود
-    await db.add_support_message(
+    saved = await db.add_support_message(
         telegram_id=message.from_user.id,
         text=message.text or message.caption,
         photo_file_id=message.photo[-1].file_id if message.photo else None,
     )
+    if not saved:
+        await message.answer(f"⛔️ شما {db.MAX_UNREAD} پیام خوانده‌نشده دارید. "
+                             "تا وقتی پشتیبانی آن‌ها را ببیند، پیام جدیدی ثبت نمی‌شود.")
+        return
     await message.answer("✅ پیام شما ثبت شد. در اسرع وقت پاسخ می‌دهیم.")
 
 
@@ -53,6 +57,7 @@ async def show_messages(message: Message, state: FSMContext, bot: Bot):
                                  caption=f"{header}\n\n{item.text or ''}"[:1024])
         else:
             await message.answer(f"{header}\n\n{item.text}"[:4096], reply_markup=markup)
+        await db.mark_read(item.id)  # فقط بعد از نمایش موفق
 
 
 @router.callback_query(F.data.startswith("reply:"), F.from_user.id == ADMIN_ID)

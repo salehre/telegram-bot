@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 import secrets
 
@@ -62,6 +63,16 @@ class SupportMessage(Base):
     photo_file_id: Mapped[str | None] = mapped_column(String(200))
     answered: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class SupportRead(Base):  # پیام‌هایی که ادمین دیده است
+    __tablename__ = "support_reads"
+
+    message_id: Mapped[int] = mapped_column(primary_key=True)
+
+
+MAX_UNREAD = 3
+support_lock = asyncio.Lock()  # تا چند پیام همزمان از سقف رد نشوند
 
 
 async def init_db():
@@ -129,19 +140,37 @@ async def get_reasons() -> dict[int, str]:
         return {row.payment_id: row.reason for row in rows}
 
 
-async def add_support_message(**data) -> None:
-    async with Session() as session:
+async def add_support_message(**data) -> bool:
+    """اگر کاربر به سقف پیام خوانده‌نشده رسیده باشد False برمی‌گرداند."""
+    async with support_lock, Session() as session:
+        unread = await session.scalar(
+            select(func.count())
+            .select_from(SupportMessage)
+            .where(SupportMessage.telegram_id == data["telegram_id"],
+                   SupportMessage.id.not_in(select(SupportRead.message_id)))
+        )
+        if unread >= MAX_UNREAD:
+            return False
         session.add(SupportMessage(**data))
         await session.commit()
+        return True
 
 
 async def get_support_messages(limit: int = 20):
-    """اول پاسخ‌داده‌نشده‌ها و بعد جدیدترین‌ها انتخاب می‌شوند."""
+    """اول خوانده‌نشده‌ها، بعد بی‌پاسخ‌ها و بعد جدیدترین‌ها."""
     query = (select(SupportMessage)
-             .order_by(SupportMessage.answered, SupportMessage.id.desc())
+             .outerjoin(SupportRead, SupportRead.message_id == SupportMessage.id)
+             .order_by(SupportRead.message_id.is_not(None),
+                       SupportMessage.answered, SupportMessage.id.desc())
              .limit(limit))
     async with Session() as session:
         return (await session.scalars(query)).all()
+
+
+async def mark_read(message_id: int) -> None:
+    async with Session() as session:
+        await session.merge(SupportRead(message_id=message_id))
+        await session.commit()
 
 
 async def mark_answered(telegram_id: int) -> None:
