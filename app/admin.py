@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app import database as db
 from app import keyboards as kb
-from app.config import ADMIN_ID
+from app.config import ADMIN_ID, CAPACITY
 from app.database import Session, User
 from app.payments import send_to_admin
 
@@ -95,6 +95,21 @@ async def view_receipt(callback: CallbackQuery, bot: Bot):
     for payment in await db.get_payments():
         if payment.id == payment_id:
             await send_to_admin(bot, payment)
+
+
+@router.message(F.text == kb.STATS)
+async def stats(message: Message, state: FSMContext):
+    await state.clear()
+    registered, paid, remaining = await db.get_stats()
+    await message.answer(f"📈 آمار\n\n👥 ظرفیت کل: {CAPACITY:,}\n📝 ثبت‌نام‌شده: {registered:,}\n"
+                         f"⏳ رسید در انتظار: {len(await db.get_payments(status='pending')):,}\n"
+                         f"✅ پرداخت تأییدشده: {paid:,}\n🪑 جای خالی: {remaining:,}")
+    # متن آماده برای فوروارد یا کپی در کانال
+    if remaining:
+        await message.answer(f"🔥 تا این لحظه {paid:,} نفر در قرعه‌کشی شرکت کرده‌اند.\n"
+                             f"⏳ فقط {remaining:,} جای خالی باقی مانده است!")
+    else:
+        await message.answer("⛔️ ظرفیت ثبت‌نام تکمیل شد. از همراهی شما سپاسگزاریم.")
 
 
 @router.message(F.text == kb.EXPORT)

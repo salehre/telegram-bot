@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from app.config import DATABASE_URL, PRICE_TOMAN
+from app.config import CAPACITY, DATABASE_URL, PRICE_TOMAN
 
 engine = create_async_engine(DATABASE_URL)
 Session = async_sessionmaker(engine, expire_on_commit=False)
@@ -85,10 +85,27 @@ async def get_user(telegram_id: int) -> User | None:
         return await session.scalar(select(User).where(User.telegram_id == telegram_id))
 
 
-async def create_user(**data) -> None:
+user_lock = asyncio.Lock()  # تا دو نفر همزمان آخرین جا را نگیرند
+
+
+async def get_stats() -> tuple[int, int, int]:
+    """ثبت‌نام‌شده، پرداخت تأییدشده، جای خالی"""
     async with Session() as session:
-        session.add(User(**data))
-        await session.commit()
+        registered = await session.scalar(select(func.count()).select_from(User))
+        paid = await session.scalar(
+            select(func.count()).select_from(User).where(User.code.is_not(None)))
+    return registered, paid, max(CAPACITY - paid, 0)
+
+
+async def create_user(**data) -> bool:
+    """اگر ظرفیت پر باشد False برمی‌گرداند."""
+    async with user_lock:
+        if (await get_stats())[2] == 0:
+            return False
+        async with Session() as session:
+            session.add(User(**data))
+            await session.commit()
+        return True
 
 
 async def create_payment(**data) -> Payment:

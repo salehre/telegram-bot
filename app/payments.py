@@ -54,6 +54,10 @@ async def can_pay(telegram_id: int) -> str | None:
         return f"پرداخت شما تأیید شده است. کد شما: {user.code}"
     if await db.get_payments(telegram_id, "pending"):
         return f"⏳ رسید شما ثبت شده و در انتظار بررسی است.\n\n{WAIT_NOTE}"
+    # رسیدهای در انتظار هم جا را موقتاً نگه می‌دارند
+    remaining = (await db.get_stats())[2]
+    if len(await db.get_payments(status="pending")) >= remaining:
+        return "ظرفیت در حال حاضر تکمیل است. لطفاً واریز نکنید."
     return None
 
 
@@ -213,9 +217,14 @@ async def finish_review(bot: Bot, payment_id: int, approve: bool, reason: str | 
 
 @router.callback_query(F.data.regexp(r"^ok:\d+$"), F.from_user.id == ADMIN_ID)
 async def approve_payment(callback: CallbackQuery, bot: Bot):
-    if not await finish_review(bot, int(callback.data.split(":")[1]), approve=True):
-        await callback.answer("این رسید قبلاً بررسی شده است.", show_alert=True)
-        return
+    async with db.user_lock:  # تا با دو تأیید همزمان از ظرفیت رد نشویم
+        if (await db.get_stats())[2] == 0:
+            await callback.answer("ظرفیت پر است. مبلغ را برگردانید و رسید را رد کنید.",
+                                  show_alert=True)
+            return
+        if not await finish_review(bot, int(callback.data.split(":")[1]), approve=True):
+            await callback.answer("این رسید قبلاً بررسی شده است.", show_alert=True)
+            return
     await callback.answer("تأیید شد.")
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.reply(STATUS["approved"])

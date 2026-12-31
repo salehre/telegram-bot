@@ -45,6 +45,9 @@ async def register(message: Message, state: FSMContext):
         await message.answer("شما قبلاً ثبت‌نام کرده‌اید.",
                              reply_markup=main_menu(registered=True))
         return
+    if (await db.get_stats())[2] == 0:
+        await message.answer("ظرفیت ثبت‌نام تکمیل شده است.")
+        return
     await state.set_state(Register.full_name)
     await message.answer("نام و نام خانوادگی خود را بنویسید:",
                          reply_markup=ReplyKeyboardRemove())
@@ -105,10 +108,15 @@ async def get_national_code(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     try:
-        await db.create_user(telegram_id=message.from_user.id,
+        created = await db.create_user(telegram_id=message.from_user.id,
                              national_code=national_code, **data)
     except IntegrityError:  # نقض unique
         await message.answer("این کد ملی قبلاً ثبت شده است.")
+        return
+    if not created:
+        await state.clear()
+        await message.answer("ظرفیت ثبت‌نام تکمیل شده است.",
+                             reply_markup=main_menu(registered=False))
         return
     await state.clear()
     await message.answer("✅ مشخصات شما ثبت شد. برای تکمیل، پرداخت کنید:",

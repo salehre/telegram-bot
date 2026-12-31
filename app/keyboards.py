@@ -38,10 +38,11 @@ contact_kb = ReplyKeyboardMarkup(
 ADMIN_RECEIPTS = "📥 رسیدها"
 EXPORT = "📊 خروجی اکسل"
 USER_MENU = "👤 منوی کاربر"
+STATS = "📈 آمار"
 ADMIN_SUPPORT = "📨 پیام‌های پشتیبانی"
 
 admin_menu = ReplyKeyboardMarkup(
-    keyboard=[[button(ADMIN_RECEIPTS), button(ADMIN_SUPPORT)], [button(EXPORT), button(USER_MENU)]],
+    keyboard=[[button(ADMIN_RECEIPTS), button(ADMIN_SUPPORT)], [button(STATS), button(EXPORT)], [button(USER_MENU)]],
     resize_keyboard=True,
     is_persistent=True,
 )
