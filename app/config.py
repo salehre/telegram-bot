@@ -10,5 +10,5 @@ ADMIN_ID = int(os.getenv("ADMIN_ID") or 0)
 DATABASE_URL = "sqlite+aiosqlite:///bot.db"
 
 # مبلغ (نمونه است، عوضش کن) و کارت مقصد
-PRICE_TOMAN = 100_000
+PRICE_TOMAN = 485_000
 CARD = {"bank": "بانک سینا", "number": "6393461057466928", "owner": "محمود الله دادی"}
