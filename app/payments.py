@@ -11,7 +11,6 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from sqlalchemy.exc import IntegrityError
 
 from app import database as db
 from app import keyboards as kb
@@ -20,7 +19,7 @@ from app.config import ADMIN_ID, CARD
 router = Router()
 router.message.filter(F.chat.type == "private")
 
-STATUS = {"pending": "⏳ در انتظار بررسی", "approved": "✅ تأیید شده", "rejected": "❌ رد شده"}
+STATUS = {"awaiting": "💤 منتظر واریز", "pending": "⏳ در انتظار بررسی", "approved": "✅ تأیید شده", "rejected": "❌ رد شده"}
 
 
 TEHRAN = timezone(timedelta(hours=3, minutes=30))  # ایران ساعت تابستانی ندارد
@@ -45,36 +44,45 @@ def inline(*rows) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=list(rows))
 
 
-async def can_pay(telegram_id: int) -> str | None:
-    """اگر کاربر نباید پرداخت کند، دلیلش را برمی‌گرداند."""
-    user = await db.get_user(telegram_id)
-    if not user:
-        return "اول ثبت‌نام کنید."
-    if user.code:
-        return f"پرداخت شما تأیید شده است. کد شما: {user.code}"
-    if await db.get_payments(telegram_id, "pending"):
-        return f"⏳ رسید شما ثبت شده و در انتظار بررسی است.\n\n{WAIT_NOTE}"
-    # رسیدهای در انتظار هم جا را موقتاً نگه می‌دارند
-    remaining = (await db.get_stats())[2]
-    if len(await db.get_payments(status="pending")) >= remaining:
-        return "ظرفیت در حال حاضر تکمیل است. لطفاً واریز نکنید."
-    return None
-
-
 @router.message(F.text == kb.PAY)
-async def show_card(message: Message, state: FSMContext):
+async def choose_plan(message: Message, state: FSMContext):
     await state.clear()
-    if reason := await can_pay(message.from_user.id):
+    if not await db.get_user(message.from_user.id):
+        await message.answer("اول ثبت‌نام کنید.")
+        return
+    plans = await db.fetch(db.Plan, db.Plan.active)
+    if not plans:
+        await message.answer("در حال حاضر قرعه‌کشی فعالی نداریم.")
+    elif len(plans) == 1:
+        await show_card(message, state, message.from_user.id, plans[0].id)
+    else:
+        rows = [[InlineKeyboardButton(text=f"🎟 {p.title} - {p.price:,} تومان",
+                                      callback_data=f"plan:{p.id}", style="primary")]
+                for p in plans]
+        await message.answer("قرعه‌کشی را انتخاب کنید:", reply_markup=inline(*rows))
+
+
+@router.callback_query(F.data.startswith("plan:"))
+async def pick_plan(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer()
+    await show_card(callback.message, state, callback.from_user.id, int(callback.data.split(":")[1]))
+
+
+async def show_card(message: Message, state: FSMContext, telegram_id: int, plan_id: int):
+    order, reason = await db.get_or_create_order(telegram_id, plan_id)
+    if reason:
+        if reason == "pending":
+            reason = f"⏳ رسید شما ثبت شده و در انتظار بررسی است.\n\n{WAIT_NOTE}"
         await message.answer(reason)
         return
     card = CARD
-    user = await db.get_user(message.from_user.id)
-    rial = user.amount * 10
+    rial = order.amount * 10
     await state.set_state(Pay.receipt)
-    await state.update_data(card_number=card["number"])
+    await state.update_data(order_id=order.id)
     line = "ـــــــــــــــــــــــــــــــ"
     await message.answer(
-        f"مبلغ <b>{user.amount:,} تومان</b> ({rial:,} ریال) را به کارت زیر "
+        f"مبلغ <b>{order.amount:,} تومان</b> ({rial:,} ریال) را به کارت زیر "
         "واریز کنید و سپس رسید را بفرستید (عکس یا متن پیام رسید) 👇\n\n"
         f"{line}\n"
         f"<code>{card['number']}</code>\n"
@@ -91,20 +99,22 @@ async def show_card(message: Message, state: FSMContext):
                 InlineKeyboardButton(text="کپی مبلغ",
                                      copy_text=CopyTextButton(text=str(rial))),
             ],
-            [InlineKeyboardButton(text="ارسال رسید پرداخت", callback_data="send_receipt")],
+            [InlineKeyboardButton(text="ارسال رسید پرداخت", callback_data=f"send_receipt:{order.id}")],
             [InlineKeyboardButton(text="↪️ بازگشت", callback_data="back", style="primary")],
         ),
     )
 
 
-@router.callback_query(F.data == "send_receipt")
+@router.callback_query(F.data.startswith("send_receipt:"))
 async def ask_receipt(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    if reason := await can_pay(callback.from_user.id):
-        await callback.message.answer(reason)
+    order = await db.get(db.Order, int(callback.data.split(":")[1]))
+    if not order or order.telegram_id != callback.from_user.id \
+            or order.status not in ("awaiting", "rejected"):
+        await callback.message.answer("برای این سفارش نیازی به ارسال رسید نیست.")
         return
     await state.set_state(Pay.receipt)
-    await state.update_data(card_number=CARD["number"])
+    await state.update_data(order_id=order.id)
     await callback.message.answer("🧾 عکس رسید یا متن پیامک واریز را همین‌جا بفرستید.")
 
 
@@ -118,22 +128,22 @@ async def back(callback: CallbackQuery, state: FSMContext):
 TEXT_PREFIX = "text:"  # رسید متنی با این پیشوند ذخیره می‌شود
 
 
-async def send_to_admin(bot: Bot, payment) -> None:
-    user = await db.get_user(payment.telegram_id)
-    info = (f"رسید #{payment.id} | {STATUS[payment.status]}\n👤 {user.full_name}\n"
-            f"📱 {user.mobile}\n💰 {payment.amount:,} تومان")
+async def send_to_admin(bot: Bot, order) -> None:
+    user = await db.get_user(order.telegram_id)
+    plan = await db.get(db.Plan, order.plan_id)
+    info = (f"رسید #{order.id} | {STATUS[order.status]}\n🎟 {plan.title}\n👤 {user.full_name}\n"
+            f"📱 {user.mobile}\n💰 {order.amount:,} تومان")
     markup = None
-    if payment.status == "pending":
+    if order.status == "pending":
         markup = inline([
-            InlineKeyboardButton(text="✅ تأیید", callback_data=f"ok:{payment.id}", style="success"),
-            InlineKeyboardButton(text="❌ رد", callback_data=f"no:{payment.id}", style="danger"),
+            InlineKeyboardButton(text="✅ تأیید", callback_data=f"ok:{order.id}", style="success"),
+            InlineKeyboardButton(text="❌ رد", callback_data=f"no:{order.id}", style="danger"),
         ])
-    receipt = payment.receipt_file_id
-    if receipt.startswith(TEXT_PREFIX):
-        await bot.send_message(ADMIN_ID, f"{info}\n\n📝 متن رسید:\n{receipt[len(TEXT_PREFIX):]}",
+    if order.receipt.startswith(TEXT_PREFIX):
+        await bot.send_message(ADMIN_ID, f"{info}\n\n📝 متن رسید:\n{order.receipt[len(TEXT_PREFIX):]}",
                                reply_markup=markup)
     else:
-        await bot.send_photo(ADMIN_ID, receipt, caption=info, reply_markup=markup)
+        await bot.send_photo(ADMIN_ID, order.receipt, caption=info, reply_markup=markup)
 
 
 @router.message(Pay.receipt, F.photo)
@@ -146,17 +156,11 @@ async def get_receipt(message: Message, state: FSMContext, bot: Bot):
             await message.answer("متن کامل پیامک رسید را بفرستید (شامل مبلغ و شماره پیگیری).")
             return
         receipt = TEXT_PREFIX + message.text
-    data = await state.get_data()
-    user = await db.get_user(message.from_user.id)
-    try:
-        payment = await db.create_payment(
-            telegram_id=message.from_user.id,
-            amount=user.amount,
-            card_number=data["card_number"],
-            receipt_file_id=receipt,
-        )
-    except IntegrityError:
-        await message.answer("رسید قبلی شما در انتظار بررسی است.")
+    order_id = (await state.get_data())["order_id"]
+    order = await db.submit_receipt(order_id, receipt)
+    if order is None:
+        await state.clear()
+        await message.answer("رسید این سفارش قبلاً ثبت شده است.")
         return
     await state.clear()
     await message.answer("✅ <b>رسید شما دریافت شد.</b>\n\n"
@@ -164,7 +168,7 @@ async def get_receipt(message: Message, state: FSMContext, bot: Bot):
         parse_mode="HTML",
     )
     try:
-        await send_to_admin(bot, payment)
+        await send_to_admin(bot, order)
     except Exception:  # رسید ذخیره شده و از «رسیدها» در پنل ادمین دیده می‌شود
         logging.exception("could not notify admin")
 
@@ -179,37 +183,40 @@ async def my_payments(message: Message, state: FSMContext):
     await state.clear()
     if not WORK_START <= datetime.now(TEHRAN).hour < WORK_END:
         await message.answer(OFF_HOURS)
-    payments = await db.get_payments(message.from_user.id)
-    if not payments:
+    orders = await db.fetch(db.Order, db.Order.telegram_id == message.from_user.id,
+                            db.Order.status != "awaiting")
+    if not orders:
         await message.answer("هنوز واریزی ثبت نشده است.")
         return
-    reasons = await db.get_reasons()
     lines = []
-    for p in payments[-10:]:
-        lines.append(f"رسید #{p.id} | {p.amount:,} تومان | {STATUS[p.status]}")
-        if p.id in reasons:
-            lines.append(f"📝 دلیل رد: {reasons[p.id]}")
-    if any(p.status == "pending" for p in payments):
+    for o in orders[-10:]:
+        plan = await db.get(db.Plan, o.plan_id)
+        lines.append(f"{plan.title} | {o.amount:,} تومان | {STATUS[o.status]}")
+        if o.reject_reason:
+            lines.append(f"📝 دلیل رد: {o.reject_reason}")
+    if any(o.status == "pending" for o in orders):
         lines.append(f"\n{WAIT_NOTE}")
     await message.answer("\n".join(lines))
 
 
 # ---------- ادمین ----------
 
-async def finish_review(bot: Bot, payment_id: int, approve: bool, reason: str | None = None):
-    result = await db.review_payment(payment_id, approve, reason)
-    if result is None:
+async def finish_review(bot: Bot, order_id: int, approve: bool, reason: str | None = None):
+    """True یا False (قبلاً بررسی شده) یا "full"."""
+    order = await db.review_order(order_id, approve, reason)
+    if order is None:
         return False
-    telegram_id, code = result
+    if order == "full":
+        return "full"
     if approve:
-        text = f"✅ پرداخت شما تأیید شد.\n🎫 کد شما: {code}"
+        text = f"✅ پرداخت شما تأیید شد.\n🎫 کد شما: {order.code}"
     else:
         text = "❌ رسید شما تأیید نشد."
         if reason:
             text += f"\n📝 دلیل: {reason}"
         text += "\nمی‌توانید دوباره از «واریز» رسید بفرستید."
     try:
-        await bot.send_message(telegram_id, text)
+        await bot.send_message(order.telegram_id, text)
     except Exception:
         logging.exception("could not notify user")
     return True
@@ -217,14 +224,13 @@ async def finish_review(bot: Bot, payment_id: int, approve: bool, reason: str | 
 
 @router.callback_query(F.data.regexp(r"^ok:\d+$"), F.from_user.id == ADMIN_ID)
 async def approve_payment(callback: CallbackQuery, bot: Bot):
-    async with db.user_lock:  # تا با دو تأیید همزمان از ظرفیت رد نشویم
-        if (await db.get_stats())[2] == 0:
-            await callback.answer("ظرفیت پر است. مبلغ را برگردانید و رسید را رد کنید.",
-                                  show_alert=True)
-            return
-        if not await finish_review(bot, int(callback.data.split(":")[1]), approve=True):
-            await callback.answer("این رسید قبلاً بررسی شده است.", show_alert=True)
-            return
+    done = await finish_review(bot, int(callback.data.split(":")[1]), approve=True)
+    if done == "full":
+        await callback.answer("ظرفیت پر است. مبلغ را برگردانید و رسید را رد کنید.", show_alert=True)
+        return
+    if not done:
+        await callback.answer("این رسید قبلاً بررسی شده است.", show_alert=True)
+        return
     await callback.answer("تأیید شد.")
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.reply(STATUS["approved"])
@@ -233,13 +239,13 @@ async def approve_payment(callback: CallbackQuery, bot: Bot):
 @router.callback_query(F.data.regexp(r"^no:\d+$"), F.from_user.id == ADMIN_ID)
 async def ask_reason(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    payment_id = int(callback.data.split(":")[1])
+    order_id = int(callback.data.split(":")[1])
     await state.set_state(Review.reason)
-    await state.update_data(payment_id=payment_id)
+    await state.update_data(order_id=order_id)
     await callback.message.answer(
-        f"دلیل رد رسید #{payment_id} را بنویسید (برای لغو /cancel):",
+        f"دلیل رد رسید #{order_id} را بنویسید (برای لغو /cancel):",
         reply_markup=inline([InlineKeyboardButton(text="رد بدون توضیح", style="danger",
-                                                  callback_data=f"noreason:{payment_id}")]),
+                                                  callback_data=f"noreason:{order_id}")]),
     )
 
 
@@ -249,10 +255,10 @@ async def reject_with_reason(message: Message, state: FSMContext, bot: Bot):
     if len(message.text) > 500:
         await message.answer("دلیل را کوتاه‌تر بنویسید (حداکثر ۵۰۰ حرف).")
         return
-    payment_id = (await state.get_data())["payment_id"]
+    order_id = (await state.get_data())["order_id"]
     await state.clear()
-    done = await finish_review(bot, payment_id, approve=False, reason=message.text)
-    await message.answer(f"رسید #{payment_id} رد شد." if done else "این رسید قبلاً بررسی شده است.")
+    done = await finish_review(bot, order_id, approve=False, reason=message.text)
+    await message.answer(f"رسید #{order_id} رد شد." if done else "این رسید قبلاً بررسی شده است.")
 
 
 @router.callback_query(F.data.startswith("noreason:"), F.from_user.id == ADMIN_ID)
