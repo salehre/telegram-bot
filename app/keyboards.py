@@ -1,5 +1,7 @@
 from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
 
+from app.config import MULTI_PLAN
+
 # متن دکمه‌ها یک‌جا تعریف شده تا در handlers هم همین‌ها استفاده شوند
 REGISTER = "📝 ثبت‌نام"
 PAY = "💳 واریز"
@@ -43,7 +45,7 @@ PLANS = "🗂 پلن‌ها"
 ADMIN_SUPPORT = "📨 پیام‌های پشتیبانی"
 
 admin_menu = ReplyKeyboardMarkup(
-    keyboard=[[button(ADMIN_RECEIPTS), button(ADMIN_SUPPORT)], [button(STATS), button(EXPORT)], [button(PLANS), button(USER_MENU)]],
+    keyboard=[[button(ADMIN_RECEIPTS), button(ADMIN_SUPPORT)], [button(STATS), button(EXPORT)], ([button(PLANS)] if MULTI_PLAN else []) + [button(USER_MENU)]],
     resize_keyboard=True,
     is_persistent=True,
 )

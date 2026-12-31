@@ -15,7 +15,7 @@ from openpyxl.styles import Font
 
 from app import database as db
 from app import keyboards as kb
-from app.config import ADMIN_ID
+from app.config import ADMIN_ID, MULTI_PLAN
 from app.payments import STATUS, send_to_admin
 
 router = Router()
@@ -118,6 +118,10 @@ async def stats(message: Message, state: FSMContext):
             else f"⛔️ ظرفیت {plan.title} تکمیل شد.")
 
 
+def multi_plan(_) -> bool:  # فیلتر امکانات فاز بعد
+    return MULTI_PLAN
+
+
 def plan_view(plan) -> tuple[str, InlineKeyboardMarkup]:
     text = (f"#{plan.id} {plan.title}\n💰 {plan.price:,} تومان | ظرفیت {plan.capacity:,}\n"
             f"{'🟢 فعال' if plan.active else '🔴 غیرفعال'}")
@@ -127,7 +131,7 @@ def plan_view(plan) -> tuple[str, InlineKeyboardMarkup]:
     return text, InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
-@router.message(F.text == kb.PLANS)
+@router.message(F.text == kb.PLANS, multi_plan)
 async def plans(message: Message, state: FSMContext):
     await state.clear()
     for plan in await db.fetch(db.Plan):
@@ -137,7 +141,7 @@ async def plans(message: Message, state: FSMContext):
                          "/addplan عنوان | قیمت به تومان | ظرفیت")
 
 
-@router.message(Command("addplan"))
+@router.message(Command("addplan"), multi_plan)
 async def add_plan(message: Message, command: CommandObject):
     parts = [p.strip() for p in (command.args or "").split("|")]
     if len(parts) != 3 or not parts[0] or len(parts[0]) > 60 \

@@ -6,7 +6,7 @@ from sqlalchemy import BigInteger, String, UniqueConstraint, func, select, updat
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from app.config import CAPACITY, DATABASE_URL, PRICE_TOMAN
+from app.config import CAPACITY, DATABASE_URL, MULTI_PLAN, PRICE_TOMAN
 
 engine = create_async_engine(DATABASE_URL)
 Session = async_sessionmaker(engine, expire_on_commit=False)
@@ -77,6 +77,10 @@ async def init_db():
     async with Session() as session:  # اولین پلن از روی config
         if not await session.scalar(select(func.count()).select_from(Plan)):
             session.add(Plan(title="قرعه‌کشی اول", price=PRICE_TOMAN, capacity=CAPACITY))
+            await session.commit()
+        elif not MULTI_PLAN:  # تا وقتی تک‌پلنی هستیم، config مرجع است
+            plan = await session.scalar(select(Plan).order_by(Plan.id).limit(1))
+            plan.price, plan.capacity = PRICE_TOMAN, CAPACITY
             await session.commit()
 
 
