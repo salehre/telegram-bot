@@ -43,7 +43,6 @@ async def send_reply(message: Message, bot: Bot):
         return
 
     try:
-        await bot.send_message(user_id, "💬 پاسخ ادمین:")
         await message.copy_to(user_id)
     except TelegramAPIError:
         logger.exception("Could not send admin reply to user %s", user_id)
