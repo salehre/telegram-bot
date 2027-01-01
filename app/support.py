@@ -2,31 +2,19 @@ import logging
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command, CommandStart
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (
-    CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    Message,
-    ReplyKeyboardRemove,
-)
+from aiogram.filters import CommandStart
+from aiogram.types import Message, ReplyKeyboardRemove
 
 from app.config import ADMIN_ID
 
 logger = logging.getLogger(__name__)
 router = Router()
 router.message.filter(F.chat.type == "private")
-
-
-class Messenger(StatesGroup):
-    reply = State()
+reply_targets: dict[int, int] = {}
 
 
 @router.message(CommandStart(), F.from_user.id == ADMIN_ID)
-async def admin_start(message: Message, state: FSMContext):
-    await state.clear()
+async def admin_start(message: Message):
     await message.answer(
         "پنل پیام‌رسان آماده است. پیام‌های کاربران در همین گفتگو نمایش داده می‌شوند.",
         reply_markup=ReplyKeyboardRemove(),
@@ -42,29 +30,18 @@ async def user_start(message: Message):
     )
 
 
-@router.message(Command("cancel"), F.from_user.id == ADMIN_ID)
-async def cancel_reply(message: Message, state: FSMContext):
-    await state.clear()
-    await message.answer("پاسخ لغو شد.")
-
-
-@router.callback_query(F.data.startswith("reply:"), F.from_user.id == ADMIN_ID)
-async def start_reply(callback: CallbackQuery, state: FSMContext):
-    try:
-        user_id = int(callback.data.split(":", maxsplit=1)[1])
-    except (ValueError, IndexError):
-        await callback.answer("شناسه کاربر معتبر نیست.", show_alert=True)
+@router.message(F.from_user.id == ADMIN_ID, F.reply_to_message)
+async def send_reply(message: Message, bot: Bot):
+    replied_message = message.reply_to_message
+    if replied_message is None:
+        await message.answer("برای پاسخ، روی پیام کاربر Reply کنید.")
         return
 
-    await callback.answer()
-    await state.set_state(Messenger.reply)
-    await state.update_data(reply_to=user_id)
-    await callback.message.answer("پاسخ خود را بفرستید؛ برای لغو /cancel را بزنید.")
+    user_id = reply_targets.get(replied_message.message_id)
+    if user_id is None:
+        await message.answer("این پیام کاربر برای پاسخ‌گویی پیدا نشد؛ روی پیام کپی‌شدهٔ کاربر Reply کنید.")
+        return
 
-
-@router.message(Messenger.reply, F.from_user.id == ADMIN_ID)
-async def send_reply(message: Message, state: FSMContext, bot: Bot):
-    user_id = (await state.get_data())["reply_to"]
     try:
         await bot.send_message(user_id, "💬 پاسخ ادمین:")
         await message.copy_to(user_id)
@@ -73,7 +50,6 @@ async def send_reply(message: Message, state: FSMContext, bot: Bot):
         await message.answer("❌ پاسخ ارسال نشد. ممکن است کاربر ربات را مسدود کرده باشد.")
         return
 
-    await state.clear()
     await message.answer("✅ پاسخ به کاربر ارسال شد.")
 
 
@@ -81,21 +57,15 @@ async def send_reply(message: Message, state: FSMContext, bot: Bot):
 async def receive_user_message(message: Message, bot: Bot):
     user = message.from_user
     username = f" (@{user.username})" if user.username else ""
-    markup = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(
-            text="✍️ پاسخ به کاربر",
-            callback_data=f"reply:{user.id}",
-        )
-    ]])
 
     try:
         await bot.send_message(
             ADMIN_ID,
             f"📩 پیام جدید از {user.full_name}{username}\n"
             f"شناسه کاربر: {user.id}",
-            reply_markup=markup,
         )
-        await message.copy_to(ADMIN_ID)
+        copied_message = await message.copy_to(ADMIN_ID)
+        reply_targets[copied_message.message_id] = user.id
     except TelegramAPIError:
         logger.exception("Could not deliver message from user %s to admin", user.id)
         await message.answer("❌ ارسال پیام با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.")
