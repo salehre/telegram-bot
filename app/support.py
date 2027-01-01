@@ -1,83 +1,104 @@
+import logging
+
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardRemove,
+)
 
-from app import database as db
-from app import keyboards as kb
 from app.config import ADMIN_ID
 
+logger = logging.getLogger(__name__)
 router = Router()
 router.message.filter(F.chat.type == "private")
 
 
-class Support(StatesGroup):
-    message = State()  # کاربر در حال نوشتن به پشتیبانی
-    reply = State()    # ادمین در حال نوشتن جواب
+class Messenger(StatesGroup):
+    reply = State()
 
 
-@router.message(F.text == kb.SUPPORT)
-async def open_support(message: Message, state: FSMContext):
-    await state.set_state(Support.message)
-    await message.answer("🎧 پیام خود را بنویسید (متن یا عکس). برای خروج یکی از دکمه‌های منو را بزنید.")
-
-
-@router.message(Support.message, F.photo)
-@router.message(Support.message, F.text, ~F.text.in_(kb.USER_BUTTONS), ~F.text.startswith("/"))
-async def save_message(message: Message):
-    # فقط ذخیره می‌شود و برای ادمین فرستاده نمی‌شود
-    saved = await db.add_support_message(
-        telegram_id=message.from_user.id,
-        text=message.text or message.caption,
-        photo_file_id=message.photo[-1].file_id if message.photo else None,
-    )
-    if not saved:
-        await message.answer(f"⛔️ شما {db.MAX_UNREAD} پیام خوانده‌نشده دارید. "
-                             "تا وقتی پشتیبانی آن‌ها را ببیند، پیام جدیدی ثبت نمی‌شود.")
-        return
-    await message.answer("✅ پیام شما ثبت شد. در اسرع وقت پاسخ می‌دهیم.")
-
-
-@router.message(F.text == kb.ADMIN_SUPPORT, F.from_user.id == ADMIN_ID)
-async def show_messages(message: Message, state: FSMContext, bot: Bot):
+@router.message(CommandStart(), F.from_user.id == ADMIN_ID)
+async def admin_start(message: Message, state: FSMContext):
     await state.clear()
-    items = await db.get_support_messages()
-    if not items:
-        await message.answer("هنوز پیام پشتیبانی نداریم.")
-        return
-    # پاسخ‌داده‌نشده‌ها پایین‌تر (جلوی چشم) و به ترتیب زمان
-    for item in sorted(items, key=lambda m: (not m.answered, m.id)):
-        user = await db.get_user(item.telegram_id)
-        name = f"{user.full_name} - {user.mobile}" if user else f"کاربر {item.telegram_id}"
-        header = f"{'✅ پاسخ داده شده' if item.answered else '⏳ بی‌پاسخ'} | {name}"
-        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="✍️ پاسخ", style="primary", callback_data=f"reply:{item.telegram_id}")]])
-        if item.photo_file_id:
-            await bot.send_photo(ADMIN_ID, item.photo_file_id, reply_markup=markup,
-                                 caption=f"{header}\n\n{item.text or ''}"[:1024])
-        else:
-            await message.answer(f"{header}\n\n{item.text}"[:4096], reply_markup=markup)
-        await db.mark_read(item.id)  # فقط بعد از نمایش موفق
+    await message.answer(
+        "پنل پیام‌رسان آماده است. پیام‌های کاربران در همین گفتگو نمایش داده می‌شوند.",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+
+
+@router.message(CommandStart())
+async def user_start(message: Message):
+    await message.answer(
+        f"سلام دختر قشنگم\n"
+        "هرچی میخوای بگو کیرت همیشه منتظر حرف زدن باتوعه",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+
+
+@router.message(Command("cancel"), F.from_user.id == ADMIN_ID)
+async def cancel_reply(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("پاسخ لغو شد.")
 
 
 @router.callback_query(F.data.startswith("reply:"), F.from_user.id == ADMIN_ID)
-async def ask_reply(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()
-    await state.set_state(Support.reply)
-    await state.update_data(reply_to=int(callback.data.split(":")[1]))
-    await callback.message.answer("جواب را بنویسید (برای لغو /cancel):")
-
-
-@router.message(Support.reply, F.from_user.id == ADMIN_ID,
-                ~F.text.in_(kb.USER_BUTTONS), ~F.text.startswith("/"))
-async def to_user(message: Message, state: FSMContext, bot: Bot):
-    user_id = (await state.get_data())["reply_to"]
-    await state.clear()
+async def start_reply(callback: CallbackQuery, state: FSMContext):
     try:
-        await bot.send_message(user_id, "🎧 پاسخ پشتیبانی 👇")
-        await message.copy_to(user_id)
-    except Exception:  # مثلاً کاربر ربات را بلاک کرده
-        await message.answer("❌ ارسال نشد.")
+        user_id = int(callback.data.split(":", maxsplit=1)[1])
+    except (ValueError, IndexError):
+        await callback.answer("شناسه کاربر معتبر نیست.", show_alert=True)
         return
-    await db.mark_answered(user_id)
-    await message.answer("✅ جواب ارسال شد.")
+
+    await callback.answer()
+    await state.set_state(Messenger.reply)
+    await state.update_data(reply_to=user_id)
+    await callback.message.answer("پاسخ خود را بفرستید؛ برای لغو /cancel را بزنید.")
+
+
+@router.message(Messenger.reply, F.from_user.id == ADMIN_ID)
+async def send_reply(message: Message, state: FSMContext, bot: Bot):
+    user_id = (await state.get_data())["reply_to"]
+    try:
+        await bot.send_message(user_id, "💬 پاسخ ادمین:")
+        await message.copy_to(user_id)
+    except TelegramAPIError:
+        logger.exception("Could not send admin reply to user %s", user_id)
+        await message.answer("❌ پاسخ ارسال نشد. ممکن است کاربر ربات را مسدود کرده باشد.")
+        return
+
+    await state.clear()
+    await message.answer("✅ پاسخ به کاربر ارسال شد.")
+
+
+@router.message(F.from_user.id != ADMIN_ID)
+async def receive_user_message(message: Message, bot: Bot):
+    user = message.from_user
+    username = f" (@{user.username})" if user.username else ""
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="✍️ پاسخ به کاربر",
+            callback_data=f"reply:{user.id}",
+        )
+    ]])
+
+    try:
+        await bot.send_message(
+            ADMIN_ID,
+            f"📩 پیام جدید از {user.full_name}{username}\n"
+            f"شناسه کاربر: {user.id}",
+            reply_markup=markup,
+        )
+        await message.copy_to(ADMIN_ID)
+    except TelegramAPIError:
+        logger.exception("Could not deliver message from user %s to admin", user.id)
+        await message.answer("❌ ارسال پیام با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.")
+        return
+
+    await message.answer("✅ پیامت به دانیالت رسید.")
